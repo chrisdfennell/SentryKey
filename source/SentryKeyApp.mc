@@ -52,6 +52,14 @@ class SentryKeyApp extends Application.AppBase {
                     str = decrypted;
                 }
                 var parsedData = parseVaultString(str);
+                // Never let a push replace the vault with nothing. A garbled or
+                // empty payload (bad decrypt that slipped through, truncated BLE
+                // frame, or an all-invalid string) parses to zero entries — writing
+                // that would silently destroy every stored secret. Mirror the
+                // empty-guard in parseAndStoreVault and ignore it instead.
+                if (parsedData.size() == 0) {
+                    return;
+                }
                 Storage.setValue("vault", parsedData);
                 if (view != null) {
                     view.reloadVault();

@@ -83,9 +83,17 @@ async function phaseFresh() {
     check('account -> 1 backup + retention max', account.body?.backups?.count === 1 && typeof account.body?.backups?.max === 'number');
 
     check('recovery setup -> channels []', (await jpost(base, '/api/recovery/setup', { salt: 'rs', blob: 'rb', authKey: 'rauth' }, auth)).body?.channels?.length === 0);
-    check('recovery start -> otpRequired false', (await jpost(base, '/api/recovery/start', { username: u })).body?.otpRequired === false);
-    const fetchR = await jpost(base, '/api/recovery/fetch', { username: u });
-    check('recovery fetch -> blob + vault', fetchR.body?.blob === 'rb' && !!fetchR.body?.vault);
+    const startR = await jpost(base, '/api/recovery/start', { username: u });
+    check('recovery start -> otpRequired false', startR.body?.otpRequired === false);
+    check('recovery start -> returns salt', startR.body?.salt === 'rs');
+    // The recovery-key proof (recoveryAuthKey) is now REQUIRED before any wrapped
+    // material or vault ciphertext is released — knowing the username is not enough.
+    const noProof = await jpost(base, '/api/recovery/fetch', { username: u });
+    check('recovery fetch WITHOUT proof -> 400 (no ciphertext leaked)', noProof.status === 400 && !noProof.body?.blob && !noProof.body?.vault);
+    const badProof = await jpost(base, '/api/recovery/fetch', { username: u, recoveryAuthKey: 'wrong' });
+    check('recovery fetch with WRONG proof -> 401', badProof.status === 401 && !badProof.body?.blob);
+    const fetchR = await jpost(base, '/api/recovery/fetch', { username: u, recoveryAuthKey: 'rauth' });
+    check('recovery fetch with proof -> blob + vault', fetchR.body?.blob === 'rb' && !!fetchR.body?.vault);
 
     const k2 = 'authkey-two-new-99999';
     const reset = await jpost(base, '/api/recovery/reset', { username: u, recoveryAuthKey: 'rauth', newAuthKey: k2, newRecovery: { salt: 'rs2', blob: 'rb2', authKey: 'rauth2' } });

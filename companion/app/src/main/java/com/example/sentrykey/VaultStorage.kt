@@ -7,6 +7,14 @@ import org.json.JSONObject
 
 data class TwoFactorAccount(val label: String, val secret: String)
 
+/**
+ * Thrown when the encrypted vault blob exists but can't be decrypted (e.g. the
+ * Keystore key was invalidated by an OS/biometric change, or the blob is corrupt).
+ * Callers must treat this as "vault temporarily unreadable" — NOT as "empty vault" —
+ * and must never overwrite the existing ciphertext, or the secrets are lost for good.
+ */
+class VaultLockedException(message: String) : Exception(message)
+
 class VaultStorage(context: Context) {
     private val prefs: SharedPreferences = context.getSharedPreferences("sentry_key_vault", Context.MODE_PRIVATE)
 
@@ -44,7 +52,30 @@ class VaultStorage(context: Context) {
         return prefs.getString(legacyKey, null)
     }
 
+    /**
+     * True when an encrypted vault blob is stored but currently can't be decrypted.
+     * In this state [getAccounts] returns an empty list (it can't read anything), so
+     * the vault must be treated as *locked*, not *empty* — see [saveAccounts].
+     */
+    fun isVaultLocked(): Boolean {
+        val blob = prefs.getString(encKey, null) ?: return false
+        return try {
+            CryptoManager.decrypt(blob)
+            false
+        } catch (e: Exception) {
+            true
+        }
+    }
+
     fun saveAccounts(accounts: List<TwoFactorAccount>) {
+        // Guard against the silent-data-loss path: if the existing ciphertext is
+        // present but unreadable, getAccounts() returned emptyList() and a caller
+        // may now be about to persist that empty (or partial) list on top of the
+        // real vault, destroying it permanently. Refuse — preserve the ciphertext
+        // and surface the locked state instead of overwriting it.
+        if (isVaultLocked()) {
+            throw VaultLockedException("Vault is locked (blob present but undecryptable); refusing to overwrite.")
+        }
         val arr = JSONArray()
         for (acc in accounts) {
             val obj = JSONObject()

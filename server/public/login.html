@@ -385,7 +385,7 @@
         });
       }
 
-      let otpSent = false, otpRequired = false;
+      let otpSent = false, otpRequired = false, recSalt = null;
       const elUser = $("rec-username"), elOtpGroup = $("rec-otp-group"), elOtp = $("rec-otp"),
             elOtpHint = $("rec-otp-hint"), elKey = $("rec-key"),
             elPass = $("rec-new-pass"), elPass2 = $("rec-new-pass2"), elBtn = $("btn-rec-submit");
@@ -405,6 +405,7 @@
             if (!sres.ok) throw new Error(sdata.error || "No recovery is set up for this account.");
             otpSent = true;
             otpRequired = !!sdata.otpRequired;
+            recSalt = sdata.salt;
             if (otpRequired) {
               elOtpGroup.style.display = "block";
               elOtpHint.textContent = (sdata.sentTo && sdata.sentTo.length) ? "(sent to " + sdata.sentTo.join(", ") + ")" : "";
@@ -420,33 +421,37 @@
           const otp = otpRequired ? elOtp.value.trim() : undefined;
 
           showToast("Recovering…", "info");
+          if (!recSalt) throw new Error("Recovery could not start. Try again.");
 
-          // 2. Fetch wrapped key material + the latest vault ciphertext.
-          const fres = await fetch("/api/recovery/fetch", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username, otp }) });
+          // 2. Derive the recovery keys (proof + unwrap key). The salt comes from
+          //    /start, so we can prove possession of the recovery key to /fetch.
+          const rec = await SentryCrypto.deriveRecovery(recoveryKey, SentryCrypto.base64ToBytes(recSalt));
+
+          // 3. Fetch wrapped key material + vault (server verifies rec.authKey first).
+          const fres = await fetch("/api/recovery/fetch", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username, recoveryAuthKey: rec.authKey, otp }) });
           const fdata = await fres.json();
           if (!fres.ok) throw new Error(fdata.error || "Verification failed.");
 
-          // 3. Unwrap the encryption key with the recovery key.
-          const rec = await SentryCrypto.deriveRecovery(recoveryKey, SentryCrypto.base64ToBytes(fdata.salt));
+          // 4. Unwrap the encryption key with the recovery key.
           let oldEncKey;
           try { oldEncKey = await SentryCrypto.unwrapBytes(fdata.blob, rec.wrapKey); }
           catch (e) { throw new Error("Invalid recovery key."); }
 
-          // 4. Decrypt the existing vault (if any).
+          // 5. Decrypt the existing vault (if any).
           let vaultPlain = JSON.stringify({ app: "SentryKey", version: 1, accounts: [] });
           if (fdata.vault) {
             try { vaultPlain = await SentryCrypto.decryptWithKey(fdata.vault, oldEncKey); }
             catch (e) { throw new Error("Invalid recovery key."); }
           }
 
-          // 5. Derive new keys, re-encrypt the vault, re-wrap recovery under the same key.
+          // 6. Derive new keys, re-encrypt the vault, re-wrap recovery under the same key.
           const nk = await SentryCrypto.deriveUserKeys(username, newPass);
           const newVaultEnv = await SentryCrypto.encryptWithKey(vaultPlain, nk.encKey);
           const newSalt = SentryCrypto.randomSalt();
           const newRec = await SentryCrypto.deriveRecovery(recoveryKey, newSalt);
           const newBlob = await SentryCrypto.wrapBytes(nk.encKey, newRec.wrapKey);
 
-          // 6. Reset on the server.
+          // 7. Reset on the server.
           const rres = await fetch("/api/recovery/reset", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
             username,
             recoveryAuthKey: rec.authKey,

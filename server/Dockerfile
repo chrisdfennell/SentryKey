@@ -20,6 +20,12 @@ RUN apk add --no-cache --virtual .build-deps python3 make g++ \
 # Copy the rest of the application source code
 COPY . .
 
+# Drop root: run as the unprivileged `node` user that ships in the base image.
+# Pre-create the data dirs and hand ownership to `node` so the named volumes
+# initialize as node-owned (a later RCE/path bug then can't run as root).
+RUN mkdir -p /usr/src/app/backups /usr/src/app/db \
+ && chown -R node:node /usr/src/app
+
 # Expose the default port
 EXPOSE 3000
 
@@ -30,6 +36,8 @@ ENV NODE_ENV=production
 
 # Persist backups folder across container rebuilds/updates
 VOLUME [ "/usr/src/app/backups" ]
+
+USER node
 
 # Start the web and backup server
 CMD [ "node", "server.js" ]
