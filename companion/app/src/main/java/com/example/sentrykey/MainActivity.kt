@@ -85,13 +85,13 @@ fun decodeBase32(base32: String): ByteArray {
     return out.toByteArray()
 }
 
-fun getTOTPCode(secret: String, timeSeconds: Long): String {
+fun getTOTPCode(secret: String, timeSeconds: Long, digits: Int = 6, period: Int = 30): String {
     try {
         val key = decodeBase32(secret)
-        if (key.isEmpty()) return "000000"
-        val epoch30 = timeSeconds / 30
+        if (key.isEmpty()) return "0".repeat(digits)
+        val step = timeSeconds / period
         val data = ByteArray(8)
-        var temp = epoch30
+        var temp = step
         for (i in 7 downTo 0) {
             data[i] = (temp and 0xFF).toByte()
             temp = temp shr 8
@@ -105,14 +105,12 @@ fun getTOTPCode(secret: String, timeSeconds: Long): String {
                 ((hash[offset + 1].toInt() and 0xFF) shl 16) or
                 ((hash[offset + 2].toInt() and 0xFF) shl 8) or
                 ((hash[offset + 3].toInt() and 0xFF)))
-        val otp = binary % 1000000
-        var result = otp.toString()
-        while (result.length < 6) {
-            result = "0$result"
-        }
-        return result
+        // 10^digits fits in an Int for digits <= 8 (100_000_000 < Int.MAX).
+        var mod = 1
+        repeat(digits) { mod *= 10 }
+        return (binary % mod).toString().padStart(digits, '0')
     } catch (e: Exception) {
-        return "000000"
+        return "0".repeat(digits)
     }
 }
 
@@ -120,11 +118,28 @@ fun getTOTPCode(secret: String, timeSeconds: Long): String {
 // URI Parser & Service Domain Resolver
 // ----------------------------------------------------------------------------------
 
+// Extracts a query parameter's raw (still URL-encoded) value from an otpauth URI,
+// or null if absent. Case-insensitive on the key.
+private fun otpauthParam(uri: String, name: String): String? {
+    val key = "$name="
+    val idx = uri.indexOf(key, ignoreCase = true)
+    if (idx == -1) return null
+    var end = uri.indexOf('&', idx)
+    if (end == -1) end = uri.length
+    return uri.substring(idx + key.length, end)
+}
+
 fun parseOtpauthUri(uriString: String): TwoFactorAccount? {
     try {
         if (!uriString.startsWith("otpauth://", ignoreCase = true)) return null
         val cleanUri = uriString.trim()
-        
+
+        // Reject algorithms we can't compute correctly rather than emitting a
+        // silently-wrong code. Only SHA-1 is supported today (the Garmin watch has
+        // no SHA-256/512). An absent algorithm means SHA-1 per RFC 6238.
+        val algorithm = otpauthParam(cleanUri, "algorithm")?.uppercase()
+        if (algorithm != null && algorithm != "SHA1") return null
+
         // 1. Extract secret
         val secretKey = "secret="
         val secretIndex = cleanUri.indexOf(secretKey)
@@ -133,7 +148,7 @@ fun parseOtpauthUri(uriString: String): TwoFactorAccount? {
         if (secretEnd == -1) secretEnd = cleanUri.length
         val rawSecret = cleanUri.substring(secretIndex + secretKey.length, secretEnd)
         val secret = URLDecoder.decode(rawSecret, "UTF-8").uppercase().replace(" ", "").replace("-", "")
-        
+
         // 2. Extract label (path segment)
         val totpKey = "totp/"
         val totpIndex = cleanUri.indexOf(totpKey)
@@ -161,8 +176,12 @@ fun parseOtpauthUri(uriString: String): TwoFactorAccount? {
         if (issuer.isNotEmpty() && !label.startsWith(issuer, ignoreCase = true)) {
             label = "$issuer ($label)"
         }
-        
-        return TwoFactorAccount(label.trim(), secret)
+
+        // 5. Optional digits / period (clamped to sane ranges; RFC defaults 6 / 30)
+        val digits = otpauthParam(cleanUri, "digits")?.toIntOrNull()?.coerceIn(6, 8) ?: 6
+        val period = otpauthParam(cleanUri, "period")?.toIntOrNull()?.takeIf { it in 1..300 } ?: 30
+
+        return TwoFactorAccount(label.trim(), secret, digits, period)
     } catch (e: Exception) {
         return null
     }
@@ -1196,9 +1215,11 @@ fun AccountCard(
     var showQr by remember { mutableStateOf(false) }
     var showEdit by remember { mutableStateOf(false) }
     
-    val timeRemaining = 30 - (currentUnixTime % 30)
-    val totpCode = getTOTPCode(account.secret, currentUnixTime)
-    val formattedCode = totpCode.take(3) + " " + totpCode.drop(3)
+    val timeRemaining = account.period - (currentUnixTime % account.period)
+    val totpCode = getTOTPCode(account.secret, currentUnixTime, account.digits, account.period)
+    // Split the code into two visually balanced halves (3+3 for 6 digits, 4+4 for 8).
+    val splitAt = totpCode.length / 2
+    val formattedCode = totpCode.take(splitAt) + " " + totpCode.drop(splitAt)
 
     // Calculate dynamic fallback avatar letter and background color
     val avatarLetter = account.label.firstOrNull()?.uppercase() ?: "?"
@@ -1305,7 +1326,7 @@ fun AccountCard(
 
                 // Canvas Countdown circle
                 Canvas(modifier = Modifier.size(20.dp)) {
-                    val sweepAngle = (timeRemaining.toFloat() / 30f) * 360f
+                    val sweepAngle = (timeRemaining.toFloat() / account.period.toFloat()) * 360f
                     drawArc(
                         color = Color(0xFF222533),
                         startAngle = 0f,

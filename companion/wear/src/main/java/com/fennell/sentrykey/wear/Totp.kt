@@ -3,7 +3,12 @@ package com.fennell.sentrykey.wear
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
-data class WearAccount(val label: String, val secret: String)
+data class WearAccount(
+    val label: String,
+    val secret: String,
+    val digits: Int = 6,
+    val period: Int = 30
+)
 
 /** RFC 4648 Base32 decode (same as the phone/watch apps). */
 fun decodeBase32(base32: String): ByteArray {
@@ -25,14 +30,15 @@ fun decodeBase32(base32: String): ByteArray {
     return out.toByteArray()
 }
 
-/** RFC 6238 TOTP (SHA-1, 6 digits, 30s) — matches the phone's getTOTPCode. */
-fun getTOTPCode(secret: String, timeSeconds: Long): String {
+/** RFC 6238 TOTP (SHA-1) — matches the phone's getTOTPCode. digits/period default
+ *  to 6/30 but honor per-account overrides synced from the phone. */
+fun getTOTPCode(secret: String, timeSeconds: Long, digits: Int = 6, period: Int = 30): String {
     return try {
         val key = decodeBase32(secret)
-        if (key.isEmpty()) return "000000"
-        val epoch30 = timeSeconds / 30
+        if (key.isEmpty()) return "0".repeat(digits)
+        val step = timeSeconds / period
         val data = ByteArray(8)
-        var temp = epoch30
+        var temp = step
         for (i in 7 downTo 0) {
             data[i] = (temp and 0xFF).toByte()
             temp = temp shr 8
@@ -45,8 +51,10 @@ fun getTOTPCode(secret: String, timeSeconds: Long): String {
             ((hash[offset + 1].toInt() and 0xFF) shl 16) or
             ((hash[offset + 2].toInt() and 0xFF) shl 8) or
             (hash[offset + 3].toInt() and 0xFF)
-        (binary % 1000000).toString().padStart(6, '0')
+        var mod = 1
+        repeat(digits) { mod *= 10 }
+        (binary % mod).toString().padStart(digits, '0')
     } catch (e: Exception) {
-        "000000"
+        "0".repeat(digits)
     }
 }

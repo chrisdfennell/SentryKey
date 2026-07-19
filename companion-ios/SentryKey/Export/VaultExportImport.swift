@@ -16,12 +16,18 @@ enum VaultExportImport {
         if !issuer.isEmpty, let enc = issuer.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
             uri += "&issuer=\(enc)"
         }
+        // Emit digits/period only when non-default so standard accounts stay tidy
+        // and interoperable with other authenticators.
+        if account.digits != 6 { uri += "&digits=\(account.digits)" }
+        if account.period != 30 { uri += "&period=\(account.period)" }
         return uri
     }
 
     static func exportJSON(_ accounts: [TwoFactorAccount]) -> String {
         let items = accounts.map {
-            ["label": $0.label, "secret": $0.secret, "otpauth": otpauthURI(for: $0)]
+            ["label": $0.label, "secret": $0.secret,
+             "digits": $0.digits, "period": $0.period,
+             "otpauth": otpauthURI(for: $0)] as [String: Any]
         }
         let root: [String: Any] = ["app": "SentryKey", "version": 1, "accounts": items]
         guard let data = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted]),
@@ -91,7 +97,9 @@ enum VaultExportImport {
         return array.compactMap { item in
             if let secret = item["secret"] as? String, !secret.isEmpty {
                 let label = (item["label"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Account"
-                return TwoFactorAccount(label: label, secret: secret.uppercased())
+                let digits = (item["digits"] as? Int) ?? 6
+                let period = (item["period"] as? Int) ?? 30
+                return TwoFactorAccount(label: label, secret: secret.uppercased(), digits: digits, period: period)
             } else if let otp = item["otpauth"] as? String {
                 return OtpAuthParser.parse(otp)
             }

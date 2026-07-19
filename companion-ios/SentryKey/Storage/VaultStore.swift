@@ -30,24 +30,41 @@ final class VaultStore: ObservableObject {
         if !persist() { accounts = previous; lastError = "Couldn't save to the Keychain. Your change was not stored." }
     }
 
-    /// Serializes to the watch vault string: "label:secret,label:secret".
-    /// The watch splits each entry on its LAST colon, so labels may contain colons.
+    /// Serializes to the watch vault string: "label:secret,label:secret". Default
+    /// (6-digit / 30s) accounts stay exactly "label:secret"; non-default accounts
+    /// append ";d=<digits>;p=<period>" after the secret (a Base32 secret never
+    /// contains ';'). The watch splits each entry on its LAST colon, so labels may
+    /// still contain colons.
     func toVaultString() -> String {
-        accounts.map { "\($0.label):\($0.secret)" }.joined(separator: ",")
+        accounts.map { VaultStore.encodeEntry($0) }.joined(separator: ",")
     }
 
-    /// Parses the watch vault string "label:secret,label:secret" back into
-    /// accounts (split each entry on its LAST colon, mirroring the watch). Used
-    /// by watch -> phone recovery.
+    static func encodeEntry(_ acc: TwoFactorAccount) -> String {
+        let base = "\(acc.label):\(acc.secret)"
+        return (acc.digits != 6 || acc.period != 30) ? "\(base);d=\(acc.digits);p=\(acc.period)" : base
+    }
+
+    /// Parses the watch vault string "label:secret,label:secret" (with optional
+    /// per-entry ";d=..;p=.." params) back into accounts (split each entry on its
+    /// LAST colon, mirroring the watch). Used by watch -> phone recovery.
     static func parseVaultString(_ s: String) -> [TwoFactorAccount] {
         var out: [TwoFactorAccount] = []
         for rawPair in s.split(separator: ",") {
             let pair = rawPair.trimmingCharacters(in: .whitespaces)
             guard let colon = pair.lastIndex(of: ":") else { continue }
             let label = String(pair[..<colon]).trimmingCharacters(in: .whitespaces)
-            let secret = String(pair[pair.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+            let secretBlob = String(pair[pair.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+            let parts = secretBlob.split(separator: ";", omittingEmptySubsequences: false)
+            let secret = parts[0].trimmingCharacters(in: .whitespaces)
+            var digits = 6
+            var period = 30
+            for token in parts.dropFirst() {
+                let t = token.trimmingCharacters(in: .whitespaces)
+                if t.hasPrefix("d="), let v = Int(t.dropFirst(2)) { digits = min(max(v, 6), 8) }
+                else if t.hasPrefix("p="), let v = Int(t.dropFirst(2)), (1...300).contains(v) { period = v }
+            }
             if !label.isEmpty && !secret.isEmpty {
-                out.append(TwoFactorAccount(label: label, secret: secret))
+                out.append(TwoFactorAccount(label: label, secret: secret, digits: digits, period: period))
             }
         }
         return out

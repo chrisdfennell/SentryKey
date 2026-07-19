@@ -6,17 +6,18 @@ import Toybox.Lang;
 // some fenix 8 firmware, crashing the app.
 module Totp {
 
-    // Computes the 6-digit TOTP code for a Base32 secret at a given UNIX epoch
-    // (seconds). Time is a parameter (not Time.now()) so it can be tested against
-    // the RFC 6238 known-answer vectors.
-    function generateAt(secret as String, epochTime as Number) as String {
+    // Computes the TOTP code for a Base32 secret at a given UNIX epoch (seconds).
+    // Time is a parameter (not Time.now()) so it can be tested against the RFC 6238
+    // known-answer vectors. digits (6-8) and period (seconds) come from the account;
+    // only SHA-1 is supported (non-SHA-1 accounts are rejected at import on the phone).
+    function generateAt(secret as String, epochTime as Number, digits as Number, period as Number) as String {
         try {
             var keyBytes = decodeBase32(secret);
             if (keyBytes.size() == 0) {
                 return "ERRKEY";
             }
 
-            var timeStep = epochTime / 30;
+            var timeStep = epochTime / period;
 
             // Message is the 8-byte big-endian representation of timeStep.
             var messageBytes = new [8]b;
@@ -38,8 +39,13 @@ module Totp {
                          ((hmacResult[offset + 2] & 0xFF) << 8) |
                          (hmacResult[offset + 3] & 0xFF);
 
-            var otp = binary % 1000000;
-            return otp.format("%06d");
+            // 10^digits (digits is 6-8, so this stays within a 32-bit Number).
+            var mod = 1;
+            for (var i = 0; i < digits; i++) {
+                mod = mod * 10;
+            }
+            var otp = binary % mod;
+            return otp.format("%0" + digits.toString() + "d");
         } catch (e) {
             return "ERRTOTP";
         }
