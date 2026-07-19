@@ -10,7 +10,7 @@ import Toybox.Timer;
 import Toybox.Lang;
 
 class SentryKeyView extends WatchUi.View {
-    private var vault as Array< Dictionary<String, String> > = [] as Array< Dictionary<String, String> >;
+    private var vault as Array<Dictionary> = [] as Array<Dictionary>;
     private var activeIndex as Number = 0;
     private var timer as Timer.Timer? = null;
 
@@ -23,9 +23,9 @@ class SentryKeyView extends WatchUi.View {
     private function loadVaultFromStorage() as Void {
         var data = Storage.getValue("vault");
         if (data != null && data instanceof Array) {
-            vault = data as Array< Dictionary<String, String> >;
+            vault = data as Array<Dictionary>;
         } else {
-            vault = [] as Array< Dictionary<String, String> >;
+            vault = [] as Array<Dictionary>;
         }
         activeIndex = 0;
     }
@@ -75,12 +75,6 @@ class SentryKeyView extends WatchUi.View {
         var width = dc.getWidth();
         var height = dc.getHeight();
 
-        // Calculate progress in current 30-second window
-        var epochTime = Time.now().value();
-        var secondsInWindow = epochTime % 30;
-        var progress = (30.0 - secondsInWindow) / 30.0;
-        var secondsRemaining = 30 - secondsInWindow;
-
         // Premium dark background, shared across MIP and AMOLED
         dc.setColor(Graphics.COLOR_BLACK, Graphics.COLOR_BLACK);
         dc.clear();
@@ -96,16 +90,31 @@ class SentryKeyView extends WatchUi.View {
             return;
         }
 
-        // Get current active token
+        // Get current active token, with its digits/period (defaults 6/30 for
+        // vaults synced before per-account params existed).
         var entry = vault[activeIndex];
         var label = entry.get("label") as String;
         var secret = entry.get("secret") as String;
-        var code = generateTOTP(secret);
+        var digitsRaw = entry.get("digits");
+        var periodRaw = entry.get("period");
+        var digits = (digitsRaw instanceof Lang.Number) ? digitsRaw : 6;
+        var period = (periodRaw instanceof Lang.Number) ? periodRaw : 30;
 
-        // Format code as "123 456" for premium presentation
+        // Countdown progress within the account's period (read the clock once and
+        // reuse it for both the ring and the code so they can't disagree at a boundary).
+        var epochTime = Time.now().value();
+        var secondsInWindow = epochTime % period;
+        var progress = (period.toFloat() - secondsInWindow) / period.toFloat();
+        var secondsRemaining = period - secondsInWindow;
+
+        var code = generateTOTP(secret, epochTime, digits, period);
+
+        // Format code into two balanced halves ("123 456" / "1234 5678").
         var formattedCode = code;
-        if (code.length() == 6) {
-            formattedCode = code.substring(0, 3) + " " + code.substring(3, 6);
+        var n = code.length();
+        if (n == 6 || n == 8) {
+            var half = n / 2;
+            formattedCode = code.substring(0, half) + " " + code.substring(half, n);
         }
 
         drawTokenFace(dc, formattedCode, label, progress, secondsRemaining);
@@ -232,9 +241,10 @@ class SentryKeyView extends WatchUi.View {
     }
 
     // Computes the current TOTP code. The crypto lives in the Totp module
-    // (pure, unit-tested in CryptoTests.mc); this just supplies the current time.
-    private function generateTOTP(secret as String) as String {
-        return Totp.generateAt(secret, Time.now().value());
+    // (pure, unit-tested in CryptoTests.mc); this just forwards the captured time
+    // plus the account's digits/period.
+    private function generateTOTP(secret as String, epochTime as Number, digits as Number, period as Number) as String {
+        return Totp.generateAt(secret, epochTime, digits, period);
     }
 
 }

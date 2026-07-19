@@ -52,6 +52,14 @@ class SentryKeyApp extends Application.AppBase {
                     str = decrypted;
                 }
                 var parsedData = parseVaultString(str);
+                // Never let a push replace the vault with nothing. A garbled or
+                // empty payload (bad decrypt that slipped through, truncated BLE
+                // frame, or an all-invalid string) parses to zero entries — writing
+                // that would silently destroy every stored secret. Mirror the
+                // empty-guard in parseAndStoreVault and ignore it instead.
+                if (parsedData.size() == 0) {
+                    return;
+                }
                 Storage.setValue("vault", parsedData);
                 if (view != null) {
                     view.reloadVault();
@@ -116,6 +124,15 @@ class SentryKeyApp extends Application.AppBase {
                     out = out + ",";
                 }
                 out = out + label + ":" + secret;
+                // Append per-account params only when non-default, keeping standard
+                // 6-digit/30s accounts byte-identical to the legacy format.
+                var digits = entry["digits"];
+                var period = entry["period"];
+                var d = (digits instanceof Lang.Number) ? digits : 6;
+                var p = (period instanceof Lang.Number) ? period : 30;
+                if (d != 6 || p != 30) {
+                    out = out + ";d=" + d.toString() + ";p=" + p.toString();
+                }
             }
         }
         return out;
@@ -161,8 +178,8 @@ class SentryKeyApp extends Application.AppBase {
     }
 
     // Custom helper to parse vaults of form "label:secret,label:secret"
-    private function parseVaultString(seedStr as String) as Array< Dictionary<String, String> > {
-        var vault = [] as Array< Dictionary<String, String> >;
+    private function parseVaultString(seedStr as String) as Array<Dictionary> {
+        var vault = [] as Array<Dictionary>;
         if (seedStr == null || seedStr.length() == 0) {
             return vault;
         }
@@ -176,16 +193,41 @@ class SentryKeyApp extends Application.AppBase {
             var colonIndex = lastIndexOf(pair, ":");
             if (colonIndex >= 0) {
                 var label = pair.substring(0, colonIndex);
-                var secret = pair.substring(colonIndex + 1, pair.length());
-                
+                var secretBlob = trimString(pair.substring(colonIndex + 1, pair.length()));
+
+                // The secret side may carry ";d=<digits>;p=<period>" params. A Base32
+                // secret never contains ';', so the first segment is always the secret.
+                var parts = splitString(secretBlob, ";");
+                var secret = trimString(parts[0]);
+                var digits = 6;
+                var period = 30;
+                for (var k = 1; k < parts.size(); k++) {
+                    var t = trimString(parts[k]);
+                    if (t.length() >= 2) {
+                        var head = t.substring(0, 2);
+                        var num = t.substring(2, t.length()).toNumber();
+                        if (num != null) {
+                            if (head.equals("d=")) {
+                                var dd = num;
+                                if (dd < 6) { dd = 6; }
+                                if (dd > 8) { dd = 8; }
+                                digits = dd;
+                            } else if (head.equals("p=") && num >= 1 && num <= 300) {
+                                period = num;
+                            }
+                        }
+                    }
+                }
+
                 label = trimString(label);
-                secret = trimString(secret);
-                
+
                 if (label.length() > 0 && secret.length() > 0) {
                     var entry = {
                         "label" => label,
-                        "secret" => secret
-                    } as Dictionary<String, String>;
+                        "secret" => secret,
+                        "digits" => digits,
+                        "period" => period
+                    } as Dictionary;
                     vault.add(entry);
                 }
             }

@@ -10,9 +10,10 @@ struct AccountRow: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let now = context.date
-            let code = TOTP.code(secret: account.secret, date: now)
-            let remaining = TOTP.secondsRemaining(date: now)
-            let progress = Double(remaining) / 30.0
+            let code = TOTP.code(secret: account.secret, date: now,
+                                 digits: account.digits, period: TimeInterval(account.period))
+            let remaining = TOTP.secondsRemaining(date: now, period: TimeInterval(account.period))
+            let progress = Double(remaining) / Double(account.period)
 
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -48,8 +49,9 @@ struct AccountRow: View {
     }
 
     private func formatted(_ code: String) -> String {
-        guard code.count == 6 else { return code }
-        let mid = code.index(code.startIndex, offsetBy: 3)
+        // Split into two balanced halves ("123 456" / "1234 5678").
+        guard code.count == 6 || code.count == 8 else { return code }
+        let mid = code.index(code.startIndex, offsetBy: code.count / 2)
         return "\(code[..<mid]) \(code[mid...])"
     }
 }

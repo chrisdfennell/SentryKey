@@ -43,13 +43,27 @@ function test_base32_decodes_rfc_seed(logger as Test.Logger) as Boolean {
 function test_totp_rfc6238(logger as Test.Logger) as Boolean {
     var seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
     // 6-digit codes = last six digits of RFC 6238 Appendix B's 8-digit values.
-    var ok = Totp.generateAt(seed, 59).equals("287082")
-        && Totp.generateAt(seed, 1111111109).equals("081804")
-        && Totp.generateAt(seed, 1111111111).equals("050471")
-        && Totp.generateAt(seed, 1234567890).equals("005924")
-        && Totp.generateAt(seed, 2000000000).equals("279037");
+    var ok = Totp.generateAt(seed, 59, 6, 30).equals("287082")
+        && Totp.generateAt(seed, 1111111109, 6, 30).equals("081804")
+        && Totp.generateAt(seed, 1111111111, 6, 30).equals("050471")
+        && Totp.generateAt(seed, 1234567890, 6, 30).equals("005924")
+        && Totp.generateAt(seed, 2000000000, 6, 30).equals("279037");
     if (!ok) {
-        logger.error("TOTP@59 = " + Totp.generateAt(seed, 59) + " (expected 287082)");
+        logger.error("TOTP@59 = " + Totp.generateAt(seed, 59, 6, 30) + " (expected 287082)");
+    }
+    return ok;
+}
+
+(:test)
+function test_totp_digits_and_period(logger as Test.Logger) as Boolean {
+    var seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+    // Full 8-digit RFC 6238 Appendix B values (SHA-1).
+    var ok = Totp.generateAt(seed, 59, 8, 30).equals("94287082")
+        && Totp.generateAt(seed, 1234567890, 8, 30).equals("89005924");
+    // A 60s period shares one code across the whole minute (step = epoch / 60).
+    ok = ok && Totp.generateAt(seed, 0, 6, 60).equals(Totp.generateAt(seed, 59, 6, 60));
+    if (!ok) {
+        logger.error("8-digit TOTP@59 = " + Totp.generateAt(seed, 59, 8, 30) + " (expected 94287082)");
     }
     return ok;
 }

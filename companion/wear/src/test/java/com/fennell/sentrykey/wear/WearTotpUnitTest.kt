@@ -50,4 +50,21 @@ class WearTotpUnitTest {
         assertEquals("KRSXG5CTMVRXEZLU", r[1].secret)
         assertTrue(parseVaultString("").isEmpty())
     }
+
+    @Test
+    fun getTOTPCode_matchesRfc6238EightDigitVectors() {
+        assertEquals("94287082", getTOTPCode(rfcSeedB32, 59L, digits = 8))
+        assertEquals("89005924", getTOTPCode(rfcSeedB32, 1234567890L, digits = 8))
+    }
+
+    @Test
+    fun parseVaultString_readsDigitsPeriodParamsAndDefaults() {
+        val r = parseVaultString("Bank:JBSWY3DP;d=8;p=60,Plain:KRSXG5CTMVRXEZLU")
+        assertEquals(2, r.size)
+        assertEquals("JBSWY3DP", r[0].secret)
+        assertEquals(8, r[0].digits)
+        assertEquals(60, r[0].period)
+        assertEquals(6, r[1].digits)   // unspecified -> default
+        assertEquals(30, r[1].period)
+    }
 }

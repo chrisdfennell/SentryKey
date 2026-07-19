@@ -28,8 +28,13 @@ object ExportImport {
     /** Builds a standard `otpauth://totp/...` URI for one account. */
     fun accountToOtpauthUri(account: TwoFactorAccount): String {
         val issuer = account.label.substringBefore(":").substringBefore(" (").trim()
-        val base = "otpauth://totp/${Uri.encode(account.label)}?secret=${Uri.encode(account.secret)}"
-        return if (issuer.isNotEmpty()) "$base&issuer=${Uri.encode(issuer)}" else base
+        var uri = "otpauth://totp/${Uri.encode(account.label)}?secret=${Uri.encode(account.secret)}"
+        if (issuer.isNotEmpty()) uri += "&issuer=${Uri.encode(issuer)}"
+        // Emit digits/period only when non-default so standard accounts stay tidy
+        // and interoperable with other authenticators.
+        if (account.digits != 6) uri += "&digits=${account.digits}"
+        if (account.period != 30) uri += "&period=${account.period}"
+        return uri
     }
 
     /** Serializes the vault to a pretty JSON backup (includes otpauth URIs). */
@@ -39,6 +44,8 @@ object ExportImport {
             arr.put(JSONObject().apply {
                 put("label", a.label)
                 put("secret", a.secret)
+                put("digits", a.digits)
+                put("period", a.period)
                 put("otpauth", accountToOtpauthUri(a))
             })
         }
@@ -101,7 +108,7 @@ object ExportImport {
             val secret = obj.optString("secret")
             if (secret.isNotEmpty()) {
                 val label = obj.optString("label").ifEmpty { "Account" }
-                out.add(TwoFactorAccount(label, secret.uppercase()))
+                out.add(TwoFactorAccount(label, secret.uppercase(), obj.optInt("digits", 6), obj.optInt("period", 30)))
             } else {
                 val otp = obj.optString("otpauth")
                 if (otp.isNotEmpty()) parseOtpauthUri(otp)?.let { out.add(it) }
