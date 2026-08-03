@@ -124,7 +124,7 @@ dependencies {
     implementation("com.garmin.connectiq:ciq-companion-app-sdk:2.4.0@aar")
     // Play In-App Updates — only linked into the `play` flavor.
     "playImplementation"("com.google.android.play:app-update-ktx:2.1.0")
-    implementation("com.google.zxing:core:3.5.3")
+    implementation("com.google.zxing:core:3.5.4")
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("sh.calvin.reorderable:reorderable:3.1.0")
     implementation(libs.play.services.code.scanner)
@@ -143,8 +143,8 @@ dependencies {
     testImplementation(libs.junit)
     // Robolectric: run the android.util.Base64-dependent crypto tests headlessly.
     testImplementation(libs.androidx.junit)
-    testImplementation("androidx.test:core-ktx:1.6.1")
-    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("androidx.test:core-ktx:1.7.0")
+    testImplementation("org.robolectric:robolectric:4.16.1")
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.espresso.core)
