@@ -14,7 +14,7 @@
     "dotenv": "^16.4.5",
     "express": "^4.19.2",
     "express-rate-limit": "^7.2.0",
-    "nodemailer": "^6.9.14"
+    "nodemailer": "^10.6.4"
   },
   "author": "Christopher Fennell",
   "license": "MIT",
