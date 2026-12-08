@@ -106,6 +106,7 @@ struct AccountRecoveryView: View {
     @State private var otp = ""
     @State private var otpRequired = false
     @State private var otpStarted = false
+    @State private var recSalt: String?
     @State private var recoveryKey = ""
     @State private var newPass = ""
     @State private var newPass2 = ""
@@ -153,12 +154,14 @@ struct AccountRecoveryView: View {
         busy = true; error = nil
         Task {
             do {
-                // 1. Start — sends an OTP if a channel is configured.
+                // 1. Start — returns the recovery salt and sends an OTP if a
+                //    channel is configured.
                 if !otpStarted {
                     let start = try await CloudBackupClient.recoveryStart(baseURL: serverURL, username: username)
                     await MainActor.run {
                         otpStarted = true
                         otpRequired = start.otpRequired
+                        recSalt = start.salt
                         if start.otpRequired {
                             error = "Code sent\(start.sentTo.isEmpty ? "" : " to \(start.sentTo.joined(separator: ", "))"). Enter it, then tap Recover."
                             busy = false
@@ -171,38 +174,43 @@ struct AccountRecoveryView: View {
                 guard newPass == newPass2 else { await MainActor.run { error = "Passwords don't match."; busy = false }; return }
                 let otpVal = otpRequired ? otp.trimmingCharacters(in: .whitespaces) : nil
 
-                // 2. Fetch wrapped material + vault.
-                let mat = try await CloudBackupClient.recoveryFetch(baseURL: serverURL, username: username, otp: otpVal)
-
-                // 3. Unwrap the encryption key.
-                guard let salt = Data(base64Encoded: mat.salt) else { throw CloudError(message: "Corrupt recovery data.") }
+                // 2. Derive the recovery keys (proof + unwrap key). The salt comes
+                //    from /start, so we can prove possession to /fetch.
+                guard let saltStr = recSalt, let salt = Data(base64Encoded: saltStr) else {
+                    throw CloudError(message: "Recovery could not start. Try again.")
+                }
                 let rec = CloudCrypto.deriveRecovery(recoveryKey: recoveryKey, salt: salt)
+
+                // 3. Fetch wrapped material + vault (server verifies rec.authKey first).
+                let mat = try await CloudBackupClient.recoveryFetch(baseURL: serverURL, username: username, recoveryAuthKey: rec.authKey, otp: otpVal)
+
+                // 4. Unwrap the encryption key.
                 guard let oldEncKey = CloudCrypto.unwrapBytes(mat.blob, wrapKey: rec.wrapKey) else {
                     throw CloudError(message: "Invalid recovery key.")
                 }
 
-                // 4. Decrypt the existing vault (if any).
+                // 5. Decrypt the existing vault (if any).
                 var vaultPlain = "{\"app\":\"SentryKey\",\"version\":1,\"accounts\":[]}"
                 if let v = mat.vault {
                     guard let p = CloudCrypto.decryptWithKey(v, encKey: oldEncKey) else { throw CloudError(message: "Invalid recovery key.") }
                     vaultPlain = p
                 }
 
-                // 5. Derive new keys, re-encrypt + re-wrap under the same recovery key.
+                // 6. Derive new keys, re-encrypt + re-wrap under the same recovery key.
                 let nk = CloudCrypto.deriveUserKeys(username: username, password: newPass)
                 let newVaultEnv = CloudCrypto.encryptWithKey(vaultPlain, encKey: nk.encKey)
                 let newSalt = CloudCrypto.randomSalt()
                 let newRec = CloudCrypto.deriveRecovery(recoveryKey: recoveryKey, salt: newSalt)
                 let newBlob = CloudCrypto.wrapBytes(nk.encKey, wrapKey: newRec.wrapKey)
 
-                // 6. Reset on the server.
+                // 7. Reset on the server.
                 let token = try await CloudBackupClient.recoveryReset(
                     baseURL: serverURL, username: username, recoveryAuthKey: rec.authKey, otp: otpVal,
                     newAuthKey: nk.authKey,
                     newRecovery: (salt: newSalt.base64EncodedString(), blob: newBlob, authKey: newRec.authKey),
                     vault: newVaultEnv)
 
-                // 7. Save the new session; queue the vault for the app to merge.
+                // 8. Save the new session; queue the vault for the app to merge.
                 await MainActor.run {
                     store.saveSession(url: serverURL, username: username, token: token, encKey: nk.encKey)
                     store.pendingRestoreJSON = vaultPlain

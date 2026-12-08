@@ -75,14 +75,15 @@ fun WearApp() {
 
 @Composable
 private fun AccountCard(acc: WearAccount, now: Long) {
-    val code = getTOTPCode(acc.secret, now)
-    val remaining = 30 - (now % 30)
+    val code = getTOTPCode(acc.secret, now, acc.digits, acc.period)
+    val remaining = acc.period - (now % acc.period)
+    val splitAt = code.length / 2
     Card(onClick = {}, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(2.dp)) {
             Text(text = acc.label, maxLines = 1, color = Color.White, fontSize = 12.sp)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = code.take(3) + " " + code.drop(3),
+                    text = code.take(splitAt) + " " + code.drop(splitAt),
                     color = Color(0xFFFFA500),
                     fontWeight = FontWeight.Bold,
                     fontSize = 20.sp,

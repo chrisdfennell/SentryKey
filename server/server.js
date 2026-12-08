@@ -7,11 +7,43 @@ const crypto = require('crypto');
 const { rateLimit } = require('express-rate-limit');
 const notify = require('./notify');
 const { createStore, migrateLegacyJson } = require('./db');
+const { promisify } = require('util');
 const SERVER_VERSION = (() => { try { return require('./package.json').version; } catch (_) { return 'unknown'; } })();
 
 const app = express();
+// We run behind a single reverse proxy (Caddy). Trust exactly one hop so
+// express-rate-limit and req.ip key on the real client IP instead of the
+// proxy's address (otherwise every request shares one bucket). Do NOT use
+// `true`/unbounded here — that would let clients spoof X-Forwarded-For.
+app.set('trust proxy', 1);
 const PORT = process.env.PORT || 3000;
 const MAX_BACKUPS_RETAINED = parseInt(process.env.MAX_BACKUPS_RETAINED || '15', 10);
+// Cap credential inputs before they reach scrypt. The client sends 64 hex
+// chars; anything far larger is an attempt to amplify hashing cost.
+const MAX_AUTHKEY_LEN = 256;
+
+// --- Crypto helpers ---
+// Non-blocking scrypt so a burst of auth requests can't stall the event loop.
+const scryptAsync = promisify(crypto.scrypt);
+async function hashKeyHex(key, salt) { return (await scryptAsync(key, salt, 64)).toString('hex'); }
+// Constant-time comparison of two equal-length hex strings (credential hashes).
+function timingSafeEqualHex(a, b) {
+  const ba = Buffer.from(String(a), 'hex');
+  const bb = Buffer.from(String(b), 'hex');
+  if (ba.length === 0 || ba.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ba, bb);
+}
+// Constant-time comparison of two arbitrary UTF-8 strings (e.g. the app key).
+function timingSafeEqualStr(a, b) {
+  const ba = Buffer.from(String(a), 'utf8');
+  const bb = Buffer.from(String(b), 'utf8');
+  if (ba.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ba, bb);
+}
+// A fixed throwaway salt used to burn scrypt time on the "unknown user" login
+// path so response timing doesn't reveal whether a username exists.
+const DUMMY_SCRYPT_SALT = 'sentrykey-timing-equalizer';
+function validAuthKey(v) { return typeof v === 'string' && v.length > 0 && v.length <= MAX_AUTHKEY_LEN; }
 
 // Bot protection. reCAPTCHA v3 guards the public auth actions from the website;
 // the native phone apps (which can't run reCAPTCHA) prove themselves instead with
@@ -118,7 +150,8 @@ async function verifyHuman(req, res, next) {
   if (!RECAPTCHA_SECRET) return next();
 
   // Native apps bypass reCAPTCHA with the shared key baked into the build.
-  if (APP_API_KEY && req.get('X-SentryKey-App-Key') === APP_API_KEY) return next();
+  const appKey = req.get('X-SentryKey-App-Key');
+  if (APP_API_KEY && appKey && timingSafeEqualStr(appKey, APP_API_KEY)) return next();
 
   const token = req.body && req.body.recaptchaToken;
   if (!token) {
@@ -127,8 +160,8 @@ async function verifyHuman(req, res, next) {
 
   try {
     const params = new URLSearchParams({ secret: RECAPTCHA_SECRET, response: token });
-    const ip = (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.ip;
-    if (ip) params.append('remoteip', ip);
+    // req.ip is now the real client IP (trust proxy is set) and isn't spoofable.
+    if (req.ip) params.append('remoteip', req.ip);
     const verify = await fetch('https://www.google.com/recaptcha/api/siteverify', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -174,11 +207,14 @@ const authenticateSession = (req, res, next) => {
 // --- Authentication API Endpoints ---
 
 // Register User
-app.post('/api/auth/register', authLimiter, verifyHuman, (req, res) => {
+app.post('/api/auth/register', authLimiter, verifyHuman, async (req, res) => {
   const { username, authKey } = req.body;
 
   if (!username || !authKey) {
     return res.status(400).json({ error: 'Username and Auth Key are required.' });
+  }
+  if (!validAuthKey(authKey)) {
+    return res.status(400).json({ error: 'Invalid Auth Key.' });
   }
 
   const cleanUsername = username.trim().toLowerCase();
@@ -193,7 +229,7 @@ app.post('/api/auth/register', authLimiter, verifyHuman, (req, res) => {
   try {
     // Hash the client's Auth Key using Node's native scrypt algorithm
     const salt = crypto.randomBytes(16).toString('hex');
-    const hash = crypto.scryptSync(authKey, salt, 64).toString('hex');
+    const hash = await hashKeyHex(authKey, salt);
 
     store.putUser(cleanUsername, {
       salt,
@@ -217,24 +253,29 @@ app.post('/api/auth/register', authLimiter, verifyHuman, (req, res) => {
 });
 
 // Login User
-app.post('/api/auth/login', authLimiter, verifyHuman, (req, res) => {
+app.post('/api/auth/login', authLimiter, verifyHuman, async (req, res) => {
   const { username, authKey } = req.body;
 
   if (!username || !authKey) {
     return res.status(400).json({ error: 'Username and Auth Key are required.' });
+  }
+  if (!validAuthKey(authKey)) {
+    return res.status(401).json({ error: 'Invalid username or password.' });
   }
 
   const cleanUsername = username.trim().toLowerCase();
   const user = store.getUser(cleanUsername);
 
   if (!user) {
+    // Burn equivalent scrypt time so timing doesn't reveal the account exists.
+    await hashKeyHex(authKey, DUMMY_SCRYPT_SALT);
     return res.status(401).json({ error: 'Invalid username or password.' });
   }
 
   try {
-    // Verify the Auth Key against the stored scrypt hash
-    const hash = crypto.scryptSync(authKey, user.salt, 64).toString('hex');
-    if (hash !== user.hash) {
+    // Verify the Auth Key against the stored scrypt hash (constant-time)
+    const hash = await hashKeyHex(authKey, user.salt);
+    if (!timingSafeEqualHex(hash, user.hash)) {
       return res.status(401).json({ error: 'Invalid username or password.' });
     }
     if (user.suspended) {
@@ -442,10 +483,13 @@ function writeBackupForUser(username, envelopeObj) {
 }
 
 // Enroll recovery for the logged-in user (client computed the wrap + auth key).
-app.post('/api/recovery/setup', authLimiter, authenticateSession, (req, res) => {
+app.post('/api/recovery/setup', authLimiter, authenticateSession, async (req, res) => {
   const { salt, blob, authKey, email, phone } = req.body;
   if (!salt || !blob || !authKey) {
     return res.status(400).json({ error: 'salt, blob and authKey are required.' });
+  }
+  if (!validAuthKey(authKey)) {
+    return res.status(400).json({ error: 'Invalid recovery authKey.' });
   }
   const user = store.getUser(req.username);
   if (!user) return res.status(404).json({ error: 'User not found.' });
@@ -455,7 +499,7 @@ app.post('/api/recovery/setup', authLimiter, authenticateSession, (req, res) => 
     salt,
     blob,
     authSalt,
-    authHash: crypto.scryptSync(authKey, authSalt, 64).toString('hex')
+    authHash: await hashKeyHex(authKey, authSalt)
   };
   if (email !== undefined) user.email = String(email).trim() || undefined;
   if (phone !== undefined) user.phone = String(phone).trim() || undefined;
@@ -471,11 +515,14 @@ app.post('/api/recovery/start', authLimiter, verifyHuman, async (req, res) => {
   if (!user || !user.recovery) {
     return res.status(404).json({ error: 'No recovery is set up for this account.' });
   }
+  // The KDF salt is not secret; the client needs it to derive the recovery-key
+  // proof it must present to /fetch. Returning it here (instead of from /fetch)
+  // lets /fetch require that proof before releasing any ciphertext.
   const channels = recoveryChannels(user);
   if (channels.length === 0) {
-    return res.json({ otpRequired: false });
+    return res.json({ otpRequired: false, salt: user.recovery.salt });
   }
-  const otp = String(Math.floor(100000 + Math.random() * 900000));
+  const otp = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
   user.recoveryOtp = { hash: sha256(otp), exp: Date.now() + 5 * 60 * 1000, attempts: 0 };
   store.putUser(cleanUsername, user);
   const sentTo = [];
@@ -486,7 +533,7 @@ app.post('/api/recovery/start', authLimiter, verifyHuman, async (req, res) => {
     console.error('Recovery send failed:', err.message);
     return res.status(502).json({ error: 'Could not send the recovery code. Try again later.' });
   }
-  res.json({ otpRequired: true, sentTo });
+  res.json({ otpRequired: true, sentTo, salt: user.recovery.salt });
 });
 
 function otpOk(user, otp) {
@@ -494,12 +541,16 @@ function otpOk(user, otp) {
   if (!o) return false;
   if (Date.now() > o.exp || o.attempts >= 5) return false;
   o.attempts += 1;
-  return sha256(String(otp || '')) === o.hash;
+  return timingSafeEqualHex(sha256(String(otp || '')), o.hash);
 }
 
 // Return the wrapped recovery material (+ latest vault) for the client to unwrap.
-app.post('/api/recovery/fetch', authLimiter, (req, res) => {
+// The caller MUST prove possession of the recovery key (recoveryAuthKey) first —
+// without this gate anyone who knows a username could pull the wrapped blob and
+// vault ciphertext and brute-force them offline.
+app.post('/api/recovery/fetch', authLimiter, async (req, res) => {
   const cleanUsername = String(req.body.username || '').trim().toLowerCase();
+  const { recoveryAuthKey } = req.body;
   const user = store.getUser(cleanUsername);
   if (!user || !user.recovery) return res.status(404).json({ error: 'No recovery on file.' });
   if (recoveryChannels(user).length > 0) {
@@ -507,12 +558,24 @@ app.post('/api/recovery/fetch', authLimiter, (req, res) => {
     store.putUser(cleanUsername, user); // persist the attempts counter
     if (!ok) return res.status(401).json({ error: 'Invalid or expired code.' });
   }
+  if (!validAuthKey(recoveryAuthKey)) {
+    return res.status(400).json({ error: 'Recovery key proof required.' });
+  }
+  try {
+    const expected = await hashKeyHex(recoveryAuthKey, user.recovery.authSalt);
+    if (!timingSafeEqualHex(expected, user.recovery.authHash)) {
+      return res.status(401).json({ error: 'Invalid recovery key.' });
+    }
+  } catch (err) {
+    console.error('Recovery fetch error:', err.message);
+    return res.status(500).json({ error: 'Recovery failed.' });
+  }
   res.json({ salt: user.recovery.salt, blob: user.recovery.blob, vault: latestBackupContent(cleanUsername) });
 });
 
 // Finalize recovery: prove the recovery key, rotate login + recovery, store the
 // re-encrypted vault, and hand back a fresh session.
-app.post('/api/recovery/reset', authLimiter, verifyHuman, (req, res) => {
+app.post('/api/recovery/reset', authLimiter, verifyHuman, async (req, res) => {
   const cleanUsername = String(req.body.username || '').trim().toLowerCase();
   const { recoveryAuthKey, otp, newAuthKey, newRecovery, vault } = req.body;
   const user = store.getUser(cleanUsername);
@@ -520,47 +583,55 @@ app.post('/api/recovery/reset', authLimiter, verifyHuman, (req, res) => {
   if (!recoveryAuthKey || !newAuthKey || !newRecovery || !newRecovery.salt || !newRecovery.blob || !newRecovery.authKey) {
     return res.status(400).json({ error: 'Missing recovery reset fields.' });
   }
+  if (!validAuthKey(recoveryAuthKey) || !validAuthKey(newAuthKey) || !validAuthKey(newRecovery.authKey)) {
+    return res.status(400).json({ error: 'Invalid recovery reset fields.' });
+  }
   if (recoveryChannels(user).length > 0 && !otpOk(user, otp)) {
     store.putUser(cleanUsername, user);
     return res.status(401).json({ error: 'Invalid or expired code.' });
   }
-  // Verify the user actually holds the recovery key.
-  const expected = crypto.scryptSync(recoveryAuthKey, user.recovery.authSalt, 64).toString('hex');
-  if (expected !== user.recovery.authHash) {
-    return res.status(401).json({ error: 'Invalid recovery key.' });
+  try {
+    // Verify the user actually holds the recovery key.
+    const expected = await hashKeyHex(recoveryAuthKey, user.recovery.authSalt);
+    if (!timingSafeEqualHex(expected, user.recovery.authHash)) {
+      return res.status(401).json({ error: 'Invalid recovery key.' });
+    }
+
+    // Rotate the login credential to the new master password's auth key.
+    const salt = crypto.randomBytes(16).toString('hex');
+    user.salt = salt;
+    user.hash = await hashKeyHex(newAuthKey, salt);
+
+    // Rotate the recovery material (re-wrapped under the new encryption key).
+    const authSalt = crypto.randomBytes(16).toString('hex');
+    user.recovery = {
+      salt: newRecovery.salt,
+      blob: newRecovery.blob,
+      authSalt,
+      authHash: await hashKeyHex(newRecovery.authKey, authSalt)
+    };
+    delete user.recoveryOtp;
+
+    // Store the re-encrypted vault (optional — only if the client had one).
+    if (vault) {
+      try {
+        const env = typeof vault === 'string' ? JSON.parse(vault) : vault;
+        if (env && env.app === 'SentryKey' && env.encrypted && env.ciphertext) {
+          writeBackupForUser(cleanUsername, env);
+        }
+      } catch (_) { /* ignore a malformed vault */ }
+    }
+
+    // Persist the rotated credentials + issue a fresh session.
+    const token = crypto.randomBytes(32).toString('hex');
+    store.putUser(cleanUsername, user);
+    store.putSession(token, { username: cleanUsername, createdAt: Date.now() });
+    console.log(`Recovery reset for: ${cleanUsername}`);
+    res.json({ message: 'Recovery successful.', token, username: cleanUsername });
+  } catch (err) {
+    console.error('Recovery reset error:', err.message);
+    res.status(500).json({ error: 'Recovery failed.' });
   }
-
-  // Rotate the login credential to the new master password's auth key.
-  const salt = crypto.randomBytes(16).toString('hex');
-  user.salt = salt;
-  user.hash = crypto.scryptSync(newAuthKey, salt, 64).toString('hex');
-
-  // Rotate the recovery material (re-wrapped under the new encryption key).
-  const authSalt = crypto.randomBytes(16).toString('hex');
-  user.recovery = {
-    salt: newRecovery.salt,
-    blob: newRecovery.blob,
-    authSalt,
-    authHash: crypto.scryptSync(newRecovery.authKey, authSalt, 64).toString('hex')
-  };
-  delete user.recoveryOtp;
-
-  // Store the re-encrypted vault (optional — only if the client had one).
-  if (vault) {
-    try {
-      const env = typeof vault === 'string' ? JSON.parse(vault) : vault;
-      if (env && env.app === 'SentryKey' && env.encrypted && env.ciphertext) {
-        writeBackupForUser(cleanUsername, env);
-      }
-    } catch (_) { /* ignore a malformed vault */ }
-  }
-
-  // Persist the rotated credentials + issue a fresh session.
-  const token = crypto.randomBytes(32).toString('hex');
-  store.putUser(cleanUsername, user);
-  store.putSession(token, { username: cleanUsername, createdAt: Date.now() });
-  console.log(`Recovery reset for: ${cleanUsername}`);
-  res.json({ message: 'Recovery successful.', token, username: cleanUsername });
 });
 
 // --- User-Sandboxed Backup API Endpoints ---

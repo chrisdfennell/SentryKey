@@ -154,6 +154,7 @@ fun RecoveryScreen(
     var otp by remember { mutableStateOf("") }
     var otpRequired by remember { mutableStateOf(false) }
     var otpStarted by remember { mutableStateOf(false) }
+    var recSalt by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -162,11 +163,13 @@ fun RecoveryScreen(
         busy = true; error = null
         scope.launch {
             try {
-                // 1. Start — sends an OTP if a channel is configured.
+                // 1. Start — returns the recovery salt and sends an OTP if a
+                //    channel is configured.
                 if (!otpStarted) {
                     val start = CloudBackupClient.recoveryStart(serverUrl, username)
                     otpStarted = true
                     otpRequired = start.otpRequired
+                    recSalt = start.salt
                     if (otpRequired) {
                         error = "Code sent${if (start.sentTo.isNotEmpty()) " to ${start.sentTo.joinToString()}" else ""}. Enter it, then tap Recover."
                         busy = false
@@ -176,14 +179,18 @@ fun RecoveryScreen(
                 if (recoveryKey.isBlank()) { error = "Enter your recovery key."; busy = false; return@launch }
                 if (newPass.length < 8) { error = "New password must be at least 8 characters."; busy = false; return@launch }
                 if (newPass != newPass2) { error = "Passwords don't match."; busy = false; return@launch }
+                val salt = recSalt ?: run { error = "Recovery could not start. Try again."; busy = false; return@launch }
                 val otpVal = if (otpRequired) otp.trim() else null
 
-                // 2. Fetch wrapped material + vault.
-                val mat = CloudBackupClient.recoveryFetch(serverUrl, username, otpVal)
+                // 2. Derive the recovery keys (proof + unwrap key) off-main. The
+                //    salt comes from /start, so we can prove possession to /fetch.
+                val rec = withContext(Dispatchers.Default) { CloudCrypto.deriveRecovery(recoveryKey, Base64Decode(salt)) }
 
-                // 3-5. Unwrap, decrypt, re-derive, re-encrypt, re-wrap (CPU work off-main).
+                // 3. Fetch wrapped material + vault (server verifies rec.authKey first).
+                val mat = CloudBackupClient.recoveryFetch(serverUrl, username, rec.authKey, otpVal)
+
+                // 4-6. Unwrap, decrypt, re-derive, re-encrypt, re-wrap (CPU work off-main).
                 val result = withContext(Dispatchers.Default) {
-                    val rec = CloudCrypto.deriveRecovery(recoveryKey, Base64Decode(mat.salt))
                     val oldEncKey = try {
                         CloudCrypto.unwrapBytes(mat.blob, rec.wrapKey)
                     } catch (e: Exception) {
@@ -200,13 +207,13 @@ fun RecoveryScreen(
                     RecoveryComputation(rec.authKey, nk, CloudCrypto.toBase64(newSalt), newBlob, newRec.authKey, newVaultEnv, vaultPlain)
                 }
 
-                // 6. Reset on the server.
+                // 7. Reset on the server.
                 val token = CloudBackupClient.recoveryReset(
                     serverUrl, username, result.recoveryAuthKey, otpVal,
                     result.newKeys.authKey, result.newRecSalt, result.newRecBlob, result.newRecAuthKey, result.newVaultEnv
                 )
 
-                // 7. Persist the new session + restore the vault locally.
+                // 8. Persist the new session + restore the vault locally.
                 vaultStorage.setCloudServerUrl(serverUrl)
                 vaultStorage.setCloudUsername(username)
                 vaultStorage.setCloudToken(token)

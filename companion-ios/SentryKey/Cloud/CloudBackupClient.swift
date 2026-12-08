@@ -56,8 +56,8 @@ enum CloudBackupClient {
 
     // MARK: - Account recovery
 
-    struct RecoveryStart { let otpRequired: Bool; let sentTo: [String] }
-    struct RecoveryMaterial { let salt: String; let blob: String; let vault: String? }
+    struct RecoveryStart { let otpRequired: Bool; let sentTo: [String]; let salt: String }
+    struct RecoveryMaterial { let blob: String; let vault: String? }
 
     static func setupRecovery(baseURL: String, token: String, salt: String, blob: String,
                               authKey: String, email: String, phone: String) async throws {
@@ -67,17 +67,21 @@ enum CloudBackupClient {
 
     static func recoveryStart(baseURL: String, username: String) async throws -> RecoveryStart {
         let j = try await request(baseURL, "/api/recovery/start", method: "POST", body: ["username": username])
-        return RecoveryStart(otpRequired: (j["otpRequired"] as? Bool) ?? false, sentTo: (j["sentTo"] as? [String]) ?? [])
+        guard let salt = j["salt"] as? String else { throw CloudError(message: "No recovery is set up for this account.") }
+        return RecoveryStart(otpRequired: (j["otpRequired"] as? Bool) ?? false, sentTo: (j["sentTo"] as? [String]) ?? [], salt: salt)
     }
 
-    static func recoveryFetch(baseURL: String, username: String, otp: String?) async throws -> RecoveryMaterial {
-        var body: [String: Any] = ["username": username]
+    /// Fetches wrapped recovery material + latest vault. `recoveryAuthKey` (derived
+    /// from the recovery key + the salt from `recoveryStart`) proves possession so
+    /// the server releases the ciphertext only to the legitimate owner.
+    static func recoveryFetch(baseURL: String, username: String, recoveryAuthKey: String, otp: String?) async throws -> RecoveryMaterial {
+        var body: [String: Any] = ["username": username, "recoveryAuthKey": recoveryAuthKey]
         if let otp = otp, !otp.isEmpty { body["otp"] = otp }
         let j = try await request(baseURL, "/api/recovery/fetch", method: "POST", body: body)
-        guard let salt = j["salt"] as? String, let blob = j["blob"] as? String else {
+        guard let blob = j["blob"] as? String else {
             throw CloudError(message: "Verification failed.")
         }
-        return RecoveryMaterial(salt: salt, blob: blob, vault: j["vault"] as? String)
+        return RecoveryMaterial(blob: blob, vault: j["vault"] as? String)
     }
 
     static func recoveryReset(baseURL: String, username: String, recoveryAuthKey: String, otp: String?,

@@ -89,8 +89,8 @@ object CloudBackupClient {
 
     // ---- Account recovery ----
 
-    data class RecoveryStart(val otpRequired: Boolean, val sentTo: List<String>)
-    data class RecoveryMaterial(val salt: String, val blob: String, val vault: String?)
+    data class RecoveryStart(val otpRequired: Boolean, val sentTo: List<String>, val salt: String)
+    data class RecoveryMaterial(val blob: String, val vault: String?)
 
     /** Enrolls recovery for the signed-in user (client already wrapped the encKey). */
     suspend fun setupRecovery(
@@ -110,16 +110,20 @@ object CloudBackupClient {
         withContext(Dispatchers.IO) {
             val res = request(baseUrl, "/api/recovery/start", "POST", body = JSONObject().put("username", username))
             val arr = res.optJSONArray("sentTo") ?: JSONArray()
-            RecoveryStart(res.optBoolean("otpRequired", false), (0 until arr.length()).map { arr.getString(it) })
+            RecoveryStart(res.optBoolean("otpRequired", false), (0 until arr.length()).map { arr.getString(it) }, res.getString("salt"))
         }
 
-    /** Fetches the wrapped recovery material + latest vault ciphertext. */
-    suspend fun recoveryFetch(baseUrl: String, username: String, otp: String?): RecoveryMaterial =
+    /**
+     * Fetches the wrapped recovery material + latest vault ciphertext. The caller
+     * must present [recoveryAuthKey] (derived from the recovery key + the salt from
+     * [recoveryStart]) so the server can verify possession before releasing it.
+     */
+    suspend fun recoveryFetch(baseUrl: String, username: String, recoveryAuthKey: String, otp: String?): RecoveryMaterial =
         withContext(Dispatchers.IO) {
-            val body = JSONObject().put("username", username)
+            val body = JSONObject().put("username", username).put("recoveryAuthKey", recoveryAuthKey)
             if (!otp.isNullOrBlank()) body.put("otp", otp)
             val res = request(baseUrl, "/api/recovery/fetch", "POST", body = body)
-            RecoveryMaterial(res.getString("salt"), res.getString("blob"), res.optString("vault").ifEmpty { null })
+            RecoveryMaterial(res.getString("blob"), res.optString("vault").ifEmpty { null })
         }
 
     /** Finalizes recovery (rotate login + recovery, store re-encrypted vault); returns a session token. */

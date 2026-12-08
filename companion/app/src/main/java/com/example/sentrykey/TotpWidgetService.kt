@@ -46,9 +46,10 @@ private class TotpWidgetFactory(
 
         if (TotpWidgetProvider.revealedIndex(context, widgetId) == position) {
             val now = System.currentTimeMillis() / 1000
-            val code = getTOTPCode(account.secret, now)
-            rv.setTextViewText(R.id.row_code, code.take(3) + " " + code.drop(3))
-            rv.setTextViewText(R.id.row_seconds, "${30 - (now % 30)}s")
+            val code = getTOTPCode(account.secret, now, account.digits, account.period)
+            val splitAt = code.length / 2
+            rv.setTextViewText(R.id.row_code, code.take(splitAt) + " " + code.drop(splitAt))
+            rv.setTextViewText(R.id.row_seconds, "${account.period - (now % account.period)}s")
         } else {
             rv.setTextViewText(R.id.row_code, "•••  •••")
             rv.setTextViewText(R.id.row_seconds, "")

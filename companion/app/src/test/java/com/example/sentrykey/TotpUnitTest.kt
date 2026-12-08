@@ -53,4 +53,25 @@ class TotpUnitTest {
         assertEquals(6, code.length)
         assertTrue("code must be all digits, got '$code'", code.all { it.isDigit() })
     }
+
+    @Test
+    fun getTOTPCode_matchesRfc6238EightDigitVectors() {
+        // The full 8-digit values from RFC 6238 Appendix B (SHA-1).
+        assertEquals("94287082", getTOTPCode(rfcSeedB32, 59L, digits = 8))
+        assertEquals("07081804", getTOTPCode(rfcSeedB32, 1111111109L, digits = 8))
+        assertEquals("14050471", getTOTPCode(rfcSeedB32, 1111111111L, digits = 8))
+        assertEquals("89005924", getTOTPCode(rfcSeedB32, 1234567890L, digits = 8))
+        assertEquals("69279037", getTOTPCode(rfcSeedB32, 2000000000L, digits = 8))
+        assertEquals("65353130", getTOTPCode(rfcSeedB32, 20000000000L, digits = 8))
+    }
+
+    @Test
+    fun getTOTPCode_honorsCustomPeriod() {
+        // With a 60s period the step is time/60: 0..59 share step 0, 60 starts step 1.
+        assertEquals(getTOTPCode(rfcSeedB32, 0L, period = 60), getTOTPCode(rfcSeedB32, 59L, period = 60))
+        assertTrue(getTOTPCode(rfcSeedB32, 59L, period = 60) != getTOTPCode(rfcSeedB32, 60L, period = 60))
+        // A 60s period at t=60 equals a 30s period at its step-2 boundary (t=60),
+        // since both hash counter 1 vs 2 differ — just assert 8-digit width holds too.
+        assertEquals(8, getTOTPCode(rfcSeedB32, 60L, digits = 8, period = 60).length)
+    }
 }
