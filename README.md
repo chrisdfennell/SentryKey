@@ -6,13 +6,14 @@
 
 **SentryKey** is a self-contained TOTP (two-factor authentication) authenticator for **Garmin** watches, with companion apps for **Android** and **iOS**. Scan your 2FA QR codes on your phone, sync them to your watch over Bluetooth, and read your rotating codes right from your wrist — no phone required after sync.
 
+[![Downloads, newest release, stars and license](https://chrisdfennell.github.io/img/badges/repo/SentryKey.svg)](https://github.com/chrisdfennell/SentryKey/releases)
+
 [![Build](https://github.com/chrisdfennell/SentryKey/actions/workflows/build.yml/badge.svg)](https://github.com/chrisdfennell/SentryKey/actions/workflows/build.yml)
-[![Latest Release](https://img.shields.io/github/v/release/chrisdfennell/SentryKey?include_prereleases&color=ff8800)](https://github.com/chrisdfennell/SentryKey/releases)
-[![Connect IQ Store](https://img.shields.io/badge/Garmin-Connect%20IQ%20Store-007cc3?logo=garmin&logoColor=white)](https://apps.garmin.com/apps/5b059618-6481-4a1e-a0f4-9acd1a2a4ac3)
-![Platform](https://img.shields.io/badge/platform-Garmin%20%7C%20Android%20%7C%20iOS-ff8800)
-![Monkey C](https://img.shields.io/badge/watch-Monkey%20C-orange)
-![Kotlin](https://img.shields.io/badge/android-Kotlin%20%2B%20Compose-7F52FF)
-![Swift](https://img.shields.io/badge/ios-Swift%20%2B%20SwiftUI-F05138)
+[![Connect IQ Store](https://chrisdfennell.github.io/img/badges/made/garmin-connect-iq-store.svg)](https://apps.garmin.com/apps/5b059618-6481-4a1e-a0f4-9acd1a2a4ac3)
+![Platform](https://chrisdfennell.github.io/img/badges/made/platform-garmin-android-ios.svg)
+![Monkey C](https://chrisdfennell.github.io/img/badges/made/watch-monkey-c.svg)
+![Kotlin](https://chrisdfennell.github.io/img/badges/made/android-kotlin-plus-compose.svg)
+![Swift](https://chrisdfennell.github.io/img/badges/made/ios-swift-plus-swiftui.svg)
 
 </div>
 
